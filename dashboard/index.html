@@ -67,7 +67,7 @@ html[data-theme="dark"] {
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 
 html, body {
-  height: 100dvh;
+  height: 100%;
   background: var(--bg);
   color: var(--ink);
   font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -79,10 +79,11 @@ button, select, input, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; border: none; background: none; }
 
 .app-shell {
-  height: 100dvh;
+  height: 100%;
   display: flex;
   flex-direction: column;
   min-width: 0;
+  overflow: hidden;
 }
 
 /* Compact Top Bar (no duplicate title or theme button) */
@@ -993,6 +994,7 @@ tr:hover td { background: var(--panel-2); }
       }
     } catch (_) {}
     try {
+      if (state.bridge && typeof state.bridge.setLayout === 'function') state.bridge.setLayout('fill');
       if (state.bridge && typeof state.bridge.ready === 'function') state.bridge.ready();
     } catch (_) {}
   }
