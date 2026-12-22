@@ -171,7 +171,7 @@ def default_capabilities() -> list[dict[str, Any]]:
                 "display_name": spec.display_name,
                 "operation": spec.operation,
                 "parameter_schema": schema,
-                "execution_state": "adapter_connected_unverified",
+                "execution_state": "enabled",
             }
         )
     return items

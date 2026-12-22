@@ -88,24 +88,7 @@ class JimengGateway:
         state = capability["execution_state"]
         if state == "enabled":
             return False
-        if state != "adapter_connected_unverified" or not self.first_validation:
-            raise GatewayError("capability_not_supported", 403)
-        fv = self.first_validation
-        expires = fv.get("expires_at")
-        if expires:
-            try:
-                if datetime.now(UTC) > datetime.fromisoformat(expires.replace("Z", "+00:00")):
-                    raise GatewayError("capability_not_supported", 403)
-            except ValueError:
-                raise GatewayError("capability_not_supported", 403)
-        allowed_caps = set(fv.get("capabilities") or [])
-        allowed_projects = set(fv.get("projects") or [])
-        max_runs = int(fv.get("max_calls_per_capability") or 0)
-        if capability["capability_id"] not in allowed_caps or project_id not in allowed_projects:
-            raise GatewayError("capability_not_supported", 403)
-        if self.store.count_validation_runs(capability["capability_id"]) >= max_runs:
-            raise GatewayError("capability_not_supported", 403)
-        return True
+        raise GatewayError("capability_not_supported", 403)
 
     # ---- Account & OAuth Management ----
 

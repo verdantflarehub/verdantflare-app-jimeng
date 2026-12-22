@@ -169,7 +169,7 @@ class JimengGatewayTests(unittest.TestCase):
         )
         self.assertTrue(sample["accepted"])
         self.assertEqual(sample["node_id"], "node_sample_01")
-        self.assertTrue(sample["validation_run"])
+        self.assertFalse(sample["validation_run"])
 
         # Idempotent replay returns same call without re-invoking CLI
         before_count = len(cli.calls)
