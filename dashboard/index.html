@@ -690,7 +690,6 @@ tr:hover td { background: var(--panel-2); }
           <div class="field">
             <div class="field-head">
               <label class="field-label" for="selModel">视频模型</label>
-              <span class="field-meta" id="lblModelId">-</span>
             </div>
             <select class="select" id="selModel"></select>
             <div class="model-hint">
@@ -735,10 +734,6 @@ tr:hover td { background: var(--panel-2); }
             <button type="button" class="quick-btn" id="btnSpecDuration" data-spec="duration">⏱ <span id="valDuration">5s</span></button>
             <button type="button" class="quick-btn" id="btnSpecRatio" data-spec="ratio">□ <span id="valRatio">16:9</span></button>
             <button type="button" class="quick-btn" id="btnSpecResolution" data-spec="resolution">✦ <span id="valResolution">720p</span></button>
-          </div>
-          <div class="run-summary">
-            <span id="lblCanvasMeta">画布：未连接</span>
-            <span id="lblCreditMeta">积分：-</span>
           </div>
           <button class="btn btn-primary submit-btn" id="btnSubmit">提交视频生成</button>
         </div>
@@ -882,7 +877,7 @@ tr:hover td { background: var(--panel-2); }
   const RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'];
   const MODEL_UI = {
     seedance_2_6: {
-      label: 'SD2.6 · 即梦 Seedance 2.6',
+      label: 'Seedance 2.6',
       modes: ['text_to_video', 'first_last_frame_to_video', 'reference_to_video'],
       resolutions: ['720p', '1080p', '4k'],
       defaultRes: '720p',
@@ -891,7 +886,7 @@ tr:hover td { background: var(--panel-2); }
       limits: { images: 30, videos: 10, audios: 10, total: 50 }
     },
     seedance_2_6_flash: {
-      label: 'SD2.6 Flash · 即梦 Seedance 2.6 Flash',
+      label: 'Seedance 2.6 Flash',
       modes: ['text_to_video', 'first_last_frame_to_video', 'reference_to_video'],
       resolutions: ['720p', '1080p'],
       defaultRes: '720p',
@@ -900,7 +895,7 @@ tr:hover td { background: var(--panel-2); }
       limits: { images: 30, videos: 10, audios: 10, total: 50 }
     },
     happy_wan: {
-      label: 'HappyWan · 即梦多模态全能视频',
+      label: 'HappyWan',
       modes: ['text_to_video', 'first_last_frame_to_video', 'reference_to_video'],
       resolutions: ['480p', '720p', '1080p'],
       defaultRes: '720p',
@@ -909,7 +904,7 @@ tr:hover td { background: var(--panel-2); }
       limits: { images: 50, videos: 10, audios: 10, total: 70 }
     },
     kling_4_5_preview: {
-      label: 'Kling 4.5 Preview · 可灵 4.5 正片',
+      label: 'Kling 4.5 Preview',
       modes: ['text_to_video', 'first_last_frame_to_video'],
       resolutions: ['1080p'],
       defaultRes: '1080p',
@@ -1087,8 +1082,7 @@ tr:hover td { background: var(--panel-2); }
   }
 
   function syncModelConstraints() {
-    const { id, ui } = getSelectedModelSpec();
-    $('lblModelId').textContent = id;
+    const { ui } = getSelectedModelSpec();
     const modeNames = ui.modes.map((m) => m === 'text_to_video' ? 'T2V' : (m === 'first_last_frame_to_video' ? '首尾帧' : 'M2V')).join(' / ');
     $('lblModelCaps').textContent = '支持 ' + modeNames + ' · 4-' + ui.maxSec + 's';
 
@@ -1292,8 +1286,6 @@ tr:hover td { background: var(--panel-2); }
       $('acctAuthBadge').textContent = '已停用';
     }
 
-    $('lblCanvasMeta').textContent = '画布：' + (acct.canvas_project_id || '待初始化');
-    $('lblCreditMeta').textContent = '积分：' + (acct.available_credits || '-');
     $('btnToggleAccountStatus').textContent = active ? '停用账号' : '启用账号';
     $('txtProxyUrl').value = acct.proxy_url || '';
 

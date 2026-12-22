@@ -1,3 +1,3 @@
 """VerdantFlare Jimeng (Dreamina Canvas CLI) channel gateway."""
 
-__version__ = "0.1.8"
+__version__ = "0.1.9"
