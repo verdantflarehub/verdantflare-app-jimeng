@@ -206,6 +206,40 @@ def create_management_app(
         items = gateway.store.list_calls(gateway.organization_id, limit=limit, offset=offset)
         return JSONResponse({"schema_version": 1, "items": items})
 
+    async def mgmt_capabilities(request: Request) -> JSONResponse:
+        denied = check_mgmt(request)
+        if denied:
+            return denied
+        return JSONResponse(gateway.capabilities_document())
+
+    async def studio_create_call(request: Request) -> JSONResponse:
+        denied = check_mgmt(request)
+        if denied:
+            return denied
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                return _err("invalid_request", 422)
+            payload = dict(body)
+            payload.setdefault("organization_id", gateway.organization_id)
+            payload.setdefault("project_id", request.headers.get("x-vf-project-id") or "studio-console")
+            payload.setdefault("user_id", request.headers.get("x-vf-user-id") or "studio-admin")
+            call = gateway.create_call(payload)
+            return JSONResponse({"schema_version": 1, **call})
+        except GatewayError as exc:
+            return _err(exc.code, exc.status)
+
+    async def studio_get_call(request: Request) -> JSONResponse:
+        denied = check_mgmt(request)
+        if denied:
+            return denied
+        poll = request.query_params.get("poll", "true").lower() != "false"
+        try:
+            call = gateway.get_call(request.path_params["call_id"], organization_id=gateway.organization_id, poll=poll)
+            return JSONResponse({"schema_version": 1, **call})
+        except GatewayError as exc:
+            return _err(exc.code, exc.status)
+
     async def dash_declaration(request: Request) -> Response:
         if not _bearer_ok(request, management_token) or assets is None:
             return _err("unauthorized", 401)
@@ -236,6 +270,9 @@ def create_management_app(
             Route("/v1/auth/status", auth_status, methods=["GET"]),
             Route("/v1/auth/refresh", auth_refresh, methods=["POST"]),
             Route("/v1/calls/search", calls_search, methods=["POST"]),
+            Route("/v1/capabilities", mgmt_capabilities, methods=["GET"]),
+            Route("/v1/studio/calls", studio_create_call, methods=["POST"]),
+            Route("/v1/studio/calls/{call_id}", studio_get_call, methods=["GET"]),
             Route("/internal/dashboard-declaration", dash_declaration, methods=["GET"]),
             Route("/internal/dashboard-index", dash_index, methods=["GET"]),
             Route("/internal/dashboard/{asset:path}", dash_asset, methods=["GET"]),
