@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 import json
 import uuid
 
@@ -49,30 +50,7 @@ class EtcdPublisher:
             self._token = resp.json()["token"]
         return {"Authorization": self._token}
 
-    def publish(self, state: str = "enabled") -> None:
-        headers = self._auth_headers()
-        if not self.lease_id:
-            grant = self.client.post("/v3/lease/grant", json={"TTL": 300}, headers=headers)
-            grant.raise_for_status()
-            self.lease_id = str(grant.json()["ID"])
-        key = self.config.prefix + "instances/" + self.instance_id
-        doc = {
-            "schema_version": 1,
-            "channel_id": self.config.channel,
-            "version": self.version,
-            "execution_url": self.config.execution_url,
-            "types": ["video"],
-            "capabilities": [
-                {
-                    "capability_id": c["capability_id"],
-                    "model_id": c["model_id"],
-                    "operation": c["operation"],
-                    "execution_state": c["execution_state"],
-                }
-                for c in self.capabilities
-            ],
-            "state": state,
-        }
+    def _put_kv(self, key: str, doc: dict, headers: dict[str, str]) -> None:
         put = self.client.post(
             "/v3/kv/put",
             json={
@@ -84,16 +62,56 @@ class EtcdPublisher:
         )
         put.raise_for_status()
 
+    def _put_status(self, state: str, headers: dict[str, str]) -> None:
+        status_doc = {
+            "schema_version": 1,
+            "state": state,
+            "observed_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        }
+        self._put_kv(self.config.prefix + "status", status_doc, headers)
+
+    def publish(self, state: str = "enabled") -> None:
+        headers = self._auth_headers()
+        if not self.lease_id:
+            grant = self.client.post("/v3/lease/grant", json={"TTL": 300}, headers=headers)
+            grant.raise_for_status()
+            self.lease_id = str(grant.json()["ID"])
+        key = self.config.prefix + "instances/" + self.instance_id
+        doc = {
+            "schema_version": 1,
+            "service_identity": self.config.channel,
+            "channel_id": self.config.channel,
+            "generation": 1,
+            "version": self.version,
+            "execution_url": self.config.execution_url.rstrip("/"),
+            "types": ["video"],
+            "capabilities": [
+                {
+                    "capability_id": c["capability_id"],
+                    "model_id": c["model_id"],
+                    "display_name": c.get("display_name", c["model_id"]),
+                    "operation": c["operation"],
+                    "execution_state": c["execution_state"],
+                }
+                for c in self.capabilities
+            ],
+            "state": state,
+        }
+        self._put_kv(key, doc, headers)
+        self._put_status(state, headers)
+
     def keepalive(self) -> None:
         if not self.lease_id:
             self.publish()
             return
+        headers = self._auth_headers()
         resp = self.client.post(
             "/v3/lease/keepalive",
             json={"ID": self.lease_id},
-            headers=self._auth_headers(),
+            headers=headers,
         )
         resp.raise_for_status()
+        self._put_status("enabled", headers)
 
     def close(self) -> None:
         try:
