@@ -284,7 +284,7 @@ class JimengGateway:
                     fname = Path(tmpdir) / f"ref_{idx}{ext}"
                     fname.write_bytes(raw)
                     res = self.cli.run_json(
-                        ["resource", "upload", str(fname), "--project-id", canvas_id],
+                        ["resource", "upload", "--file", str(fname), "--project-id", canvas_id],
                         timeout=120,
                     )
                     rid = str((res.get("data") or {}).get("resourceId") or "")
@@ -453,11 +453,12 @@ class JimengGateway:
                         "--submit-id",
                         submit_id,
                         "--run",
+                        "--yes",
                     ]
                     if prompt:
                         args.extend(["--prompt", prompt])
                     for rid in ref_ids:
-                        args.extend(["--reference", rid])
+                        args.extend(["--ref", f"res:{rid}"])
                     if budget_str:
                         args.extend(["--credit-ceiling", budget_str])
 
