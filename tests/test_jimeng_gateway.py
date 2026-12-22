@@ -1,0 +1,265 @@
+"""Unit tests for verdantflare-app-jimeng gateway, CLI wrapper, sample promotion, and dashboard bundler."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from starlette.testclient import TestClient
+
+from jimeng_gateway.cli import DreaminaCLI, ProviderError, validate_proxy_url
+from jimeng_gateway.dashboard import DashboardAssets, build as build_dashboard
+from jimeng_gateway.gateway import GatewayError, JimengGateway
+from jimeng_gateway.metadata import MODEL_SPECS, load_channel_metadata
+from jimeng_gateway.server import create_execution_app, create_management_app
+
+
+class FakeCLI:
+    def __init__(self, *, fail_submit: str | None = None):
+        self.calls: list[list[str]] = []
+        self.fail_submit = fail_submit
+
+    def run_json(self, args: list[str], *, timeout: int = 90):
+        self.calls.append(list(args))
+        head = tuple(args[:2])
+        if head == ("auth", "login"):
+            return {
+                "ok": True,
+                "data": {
+                    "status": "authorization_required",
+                    "challenge": {
+                        "deviceCode": "dev-123",
+                        "verificationUriComplete": "https://jimeng.jianying.com/ai-tool/cli-auth?user_code=abc",
+                        "expiresAt": "2026-12-22T20:00:00+08:00",
+                    },
+                },
+            }
+        if head == ("auth", "account"):
+            return {
+                "ok": True,
+                "data": {
+                    "userId": 1302300532162030,
+                    "displayName": "hydra",
+                    "vipLevel": "maestro",
+                    "vipLevelExpiresAt": "2027-03-21T17:24:42Z",
+                    "availableCredits": "27760",
+                    "credits": {
+                        "available": "27760",
+                        "details": [{"available": "40"}, {"available": "27720"}],
+                    },
+                },
+            }
+        if head == ("auth", "refresh"):
+            return {
+                "ok": True,
+                "data": {"state": {"loggedIn": True, "expiresAt": "2026-12-23T02:00:00+08:00"}},
+            }
+        if head == ("canvas", "create"):
+            return {
+                "ok": True,
+                "data": {"project": {"projectId": "canvas_vf_001", "webUrl": "https://jimeng.jianying.com/c/1"}},
+            }
+        if head == ("node", "create"):
+            if self.fail_submit:
+                raise ProviderError(self.fail_submit)
+            return {
+                "ok": True,
+                "data": {
+                    "node": {"nodeId": "node_sample_01"},
+                    "submission": {
+                        "submitId": "sub_001",
+                        "quotedCredits": 30,
+                        "sampleExpiresAt": "2026-12-25T14:00:00+08:00",
+                    },
+                },
+            }
+        if head == ("node", "promote"):
+            if self.fail_submit:
+                raise ProviderError(self.fail_submit)
+            return {
+                "ok": True,
+                "data": {
+                    "node": {"nodeId": "node_promoted_01"},
+                    "submission": {"submitId": "sub_promote_01", "quotedCredits": 180},
+                },
+            }
+        if head == ("operation", "status"):
+            return {
+                "ok": True,
+                "data": {
+                    "state": "succeeded",
+                    "settledCredits": 30,
+                    "resources": [{"resourceId": "res_mp4_01", "state": "succeeded"}],
+                },
+            }
+        if head == ("resource", "download"):
+            out_idx = args.index("--output") + 1
+            Path(args[out_idx]).write_bytes(b"\x00\x00\x00\x18ftypmp42fakevideo")
+            return {"ok": True, "data": {"downloaded": True}}
+        raise AssertionError(f"unexpected cli args: {args}")
+
+
+class JimengGatewayTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.fv = json.dumps(
+            {
+                "capabilities": [f"{s.operation}.{s.model_id}" for s in MODEL_SPECS.values()],
+                "projects": ["proj-1"],
+                "max_calls_per_capability": 5,
+                "expires_at": "2027-01-01T00:00:00Z",
+            }
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_metadata_and_proxy_validation(self):
+        meta = load_channel_metadata(None)
+        self.assertEqual(meta["channel_id"], "jimeng")
+        self.assertEqual(len(meta["capabilities"]), 6)
+        self.assertIsNone(validate_proxy_url(""))
+        self.assertEqual(validate_proxy_url("http://proxy.local:1081"), "http://proxy.local:1081")
+        with self.assertRaises(ValueError):
+            validate_proxy_url("ftp://bad:21")
+        cli = DreaminaCLI(Path("/bin/false"), self.root / "c")
+        with self.assertRaises(ProviderError):
+            cli.run_json(["rm", "-rf", "/"])
+
+    def test_oauth_refresh_and_account_patch(self):
+        cli = FakeCLI()
+        gw = JimengGateway(root=self.root, organization_id="org-1", cli=cli, first_validation_json=self.fv)
+        login = gw.start_oauth_login(wait_async=False)
+        self.assertEqual(login["status"], "authorization_required")
+        self.assertIn("cli-auth", login["verification_uri"])
+
+        acct = gw.refresh_account()
+        self.assertTrue(acct["authorized"])
+        self.assertEqual(acct["available_credits"], "27760")
+        self.assertEqual(acct["vip_level"], "maestro")
+
+        refreshed = gw.refresh_oauth_token()
+        self.assertEqual(refreshed["token_expires_at"], "2026-12-23T02:00:00+08:00")
+
+        updated = gw.patch_account("jimeng-main", {"expected_revision": acct["revision"], "status": "disabled"})
+        self.assertEqual(updated["status"], "disabled")
+        with self.assertRaises(GatewayError) as ctx:
+            gw.patch_account("jimeng-main", {"expected_revision": acct["revision"], "status": "active"})
+        self.assertEqual(ctx.exception.code, "revision_conflict")
+
+    def test_sample_generate_then_promote_and_download(self):
+        cli = FakeCLI()
+        gw = JimengGateway(root=self.root, organization_id="org-1", cli=cli, first_validation_json=self.fv)
+        gw.refresh_account()
+
+        # 1. Generate 480p sample
+        sample = gw.create_call(
+            {
+                "organization_id": "org-1",
+                "project_id": "proj-1",
+                "user_id": "u-1",
+                "domain_task_id": "vt-1",
+                "idempotency_key": "idem-sample-1",
+                "model_id": "kling_4_5_preview_draft",
+                "operation": "video.generate",
+                "parameters": {"prompt": "rainy bamboo", "mode": "text_to_video", "resolution": "480p", "duration_seconds": 8},
+            }
+        )
+        self.assertTrue(sample["accepted"])
+        self.assertEqual(sample["node_id"], "node_sample_01")
+        self.assertTrue(sample["validation_run"])
+
+        # Idempotent replay returns same call without re-invoking CLI
+        before_count = len(cli.calls)
+        replay = gw.create_call(
+            {
+                "organization_id": "org-1",
+                "project_id": "proj-1",
+                "user_id": "u-1",
+                "domain_task_id": "vt-1",
+                "idempotency_key": "idem-sample-1",
+                "model_id": "kling_4_5_preview_draft",
+                "operation": "video.generate",
+                "parameters": {"prompt": "rainy bamboo", "mode": "text_to_video", "resolution": "480p", "duration_seconds": 8},
+            }
+        )
+        self.assertEqual(replay["call_id"], sample["call_id"])
+        self.assertEqual(len(cli.calls), before_count)
+
+        # Poll to succeeded
+        polled = gw.get_call(sample["call_id"], organization_id="org-1", poll=True)
+        self.assertEqual(polled["state"], "succeeded")
+
+        # 2. Promote sample to 1080p
+        promoted = gw.create_call(
+            {
+                "organization_id": "org-1",
+                "project_id": "proj-1",
+                "user_id": "u-1",
+                "domain_task_id": "vt-2",
+                "idempotency_key": "idem-promote-1",
+                "model_id": "kling_4_5_preview_promote",
+                "operation": "video.promote_sample",
+                "parameters": {"source_call_id": sample["call_id"], "resolution": "1080p"},
+            }
+        )
+        self.assertTrue(promoted["accepted"])
+        self.assertEqual(promoted["source_call_id"], sample["call_id"])
+        self.assertEqual(promoted["node_id"], "node_promoted_01")
+
+        # 3. Download result bytes
+        data, mime, _ = gw.get_call_result_bytes(promoted["call_id"], organization_id="org-1")
+        self.assertEqual(mime, "video/mp4")
+        self.assertTrue(data.startswith(b"\x00\x00\x00\x18ftyp"))
+
+    def test_timeout_keeps_acceptance_unknown_and_blocks_activity_upgrade(self):
+        cli = FakeCLI(fail_submit="provider_timeout")
+        gw = JimengGateway(root=self.root, organization_id="org-1", cli=cli, first_validation_json=self.fv)
+        gw.refresh_account()
+        call = gw.create_call(
+            {
+                "organization_id": "org-1",
+                "project_id": "proj-1",
+                "user_id": "u-1",
+                "domain_task_id": "vt-3",
+                "idempotency_key": "idem-timeout-1",
+                "model_id": "seedance_2_6",
+                "operation": "video.generate",
+                "parameters": {"prompt": "test", "mode": "text_to_video", "resolution": "1080p", "duration_seconds": 5},
+            }
+        )
+        self.assertIsNone(call["accepted"])
+        self.assertEqual(call["state"], "acceptance_unknown")
+        self.assertEqual(gw.activity_summary()["active_count"], 1)
+
+    def test_http_listeners_and_dashboard_bundle(self):
+        src = self.root / "dash-src"
+        out = self.root / "dash-out"
+        src.mkdir()
+        (src / "index.html").write_text("<html><body>jimeng</body></html>", encoding="utf-8")
+        decl = build_dashboard(src, out, "0.1.0")
+        self.assertEqual(decl["appId"], "jimeng")
+        assets = DashboardAssets(out, version="0.1.0")
+
+        gw = JimengGateway(root=self.root, organization_id="org-1", cli=FakeCLI(), first_validation_json=self.fv)
+        exec_client = TestClient(create_execution_app(gw, "exec-secret-token-1234567890123456"))
+        mgmt_client = TestClient(create_management_app(gw, management_token="mgmt-secret-token-1234567890123456", assets=assets))
+
+        self.assertEqual(exec_client.get("/v1/capabilities").status_code, 401)
+        caps = exec_client.get("/v1/capabilities", headers={"Authorization": "Bearer exec-secret-token-1234567890123456"})
+        self.assertEqual(caps.status_code, 200)
+        self.assertEqual(len(caps.json()["capabilities"]), 6)
+
+        act = mgmt_client.get("/v1/activity", headers={"Authorization": "Bearer mgmt-secret-token-1234567890123456"})
+        self.assertEqual(act.status_code, 200)
+        self.assertEqual(act.json()["active_count"], 0)
+
+        idx = mgmt_client.get("/internal/dashboard/index.html", headers={"Authorization": "Bearer mgmt-secret-token-1234567890123456"})
+        self.assertEqual(idx.status_code, 200)
+        self.assertIn("jimeng", idx.text)
+
+
+if __name__ == "__main__":
+    unittest.main()
