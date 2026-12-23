@@ -37,7 +37,7 @@ STANDARD_RATIOS = ("16:9", "9:16", "4:3", "3:4", "1:1", "21:9")
 MODEL_SPECS: dict[str, ModelSpec] = {
     "seedance_2_6": ModelSpec(
         model_id="seedance_2_6",
-        display_name="SD2.6",
+        display_name="Seedance 2.6",
         upstream_model="seedance_2.6",
         operation="video.generate",
         modes=("text_to_video", "image_to_video", "first_last_frame_to_video", "reference_to_video"),
@@ -53,7 +53,7 @@ MODEL_SPECS: dict[str, ModelSpec] = {
     ),
     "seedance_2_6_flash": ModelSpec(
         model_id="seedance_2_6_flash",
-        display_name="SD2.6 Flash",
+        display_name="Seedance 2.6 Flash",
         upstream_model="seedance_2.6_flash",
         operation="video.generate",
         modes=("text_to_video", "image_to_video", "first_last_frame_to_video", "reference_to_video"),
@@ -101,7 +101,7 @@ MODEL_SPECS: dict[str, ModelSpec] = {
     ),
     "kling_4_5_preview_draft": ModelSpec(
         model_id="kling_4_5_preview_draft",
-        display_name="Kling 4.5 Preview（样片模式）",
+        display_name="Kling 4.5 Preview",
         upstream_model="dreamina_kling_45_preview_draft",
         operation="video.generate",
         modes=("text_to_video", "image_to_video", "first_last_frame_to_video"),
@@ -118,7 +118,7 @@ MODEL_SPECS: dict[str, ModelSpec] = {
     ),
     "kling_4_5_preview_promote": ModelSpec(
         model_id="kling_4_5_preview_promote",
-        display_name="Kling 4.5 Preview（样片转正片）",
+        display_name="Kling 4.5 Promote",
         upstream_model="dreamina_kling_45_preview_draft",
         operation="video.promote_sample",
         modes=("sample_promote",),
