@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from starlette.testclient import TestClient
 
@@ -80,8 +81,9 @@ class FakeCLI:
             return {
                 "ok": True,
                 "data": {
-                    "node": {"nodeId": "node_promoted_01"},
-                    "submission": {"submitId": "sub_promote_01", "quotedCredits": 180},
+                    "nodeId": "node_promoted_01",
+                    "submitId": args[args.index("--submit-id") + 1],
+                    "totalMaxCredits": 180,
                 },
             }
         if head == ("operation", "status"):
@@ -208,11 +210,107 @@ class JimengGatewayTests(unittest.TestCase):
         self.assertTrue(promoted["accepted"])
         self.assertEqual(promoted["source_call_id"], sample["call_id"])
         self.assertEqual(promoted["node_id"], "node_promoted_01")
+        self.assertEqual(promoted["budget_credits"], "180")
+        self.assertEqual(cli.calls[-1].count("--yes"), 1)
+        self.assertNotIn("--run", cli.calls[-1])
+        self.assertNotIn("--credit-ceiling", cli.calls[-1])
+        self.assertEqual(cli.calls[-1][cli.calls[-1].index("--node-id") + 1], sample["node_id"])
+        self.assertEqual(cli.calls[-1][cli.calls[-1].index("--submit-id") + 1], promoted["submit_id"])
 
         # 3. Download result bytes
         data, mime, _ = gw.get_call_result_bytes(promoted["call_id"], organization_id="org-1")
         self.assertEqual(mime, "video/mp4")
         self.assertTrue(data.startswith(b"\x00\x00\x00\x18ftyp"))
+
+    def promotion_fixture(self):
+        cli = FakeCLI()
+        gw = JimengGateway(root=self.root, organization_id="org-1", cli=cli, first_validation_json=self.fv)
+        gw.refresh_account()
+        base = dict(organization_id="org-1", project_id="proj-1", user_id="u-1")
+        sample = gw.create_call(dict(
+            base, domain_task_id="draft", idempotency_key="draft", model_id="kling_4_5_preview_draft",
+            operation="video.generate", parameters={"prompt": "test", "resolution": "480p"},
+        ))
+        gw.get_call(sample["call_id"], organization_id="org-1")
+        payload = dict(
+            base, domain_task_id="promote", idempotency_key="promote", model_id="kling_4_5_preview_promote",
+            operation="video.promote_sample", parameters={"source_call_id": sample["call_id"]}, budget_limit="200",
+        )
+        return cli, gw, payload
+
+    def test_promotion_limits_and_rejections(self):
+        cli, gw, payload = self.promotion_fixture()
+        before = len(cli.calls)
+        for value in ["", "0", "00", "-1", "2.5"]:
+            blocked = gw.create_call(dict(payload, idempotency_key="budget-" + value, budget_limit=value))
+            self.assertIs(blocked["accepted"], False)
+        self.assertEqual(len(cli.calls), before)
+        for reason in ("invalid_request", "sample_expired", "cost_unknown", "quota_exhausted",
+                       "authorization_required", "provider_rejected"):
+            cli.fail_submit = reason
+            failed = gw.create_call(dict(payload, idempotency_key=reason))
+            self.assertEqual(failed["state"], "rejected")
+            self.assertIs(failed["accepted"], False)
+            self.assertEqual(failed["reason_code"], reason)
+            self.assertEqual(cli.calls[-1][-3:], ["--yes", "--credit-ceiling", "200"])
+        self.assertEqual(gw.activity_summary()["active_count"], 0)
+
+    def test_incomplete_or_mismatched_promotion_receipt_retains_original_id(self):
+        cli, gw, payload = self.promotion_fixture()
+        for state in ("missing", "mismatched", "awaiting_confirmation"):
+            def incomplete(args, **kwargs):
+                submit_id = args[args.index("--submit-id") + 1]
+                data = {"submitId": submit_id, "state": state}
+                if state == "missing":
+                    data.pop("submitId")
+                elif state == "mismatched":
+                    data["submitId"] = "another-operation"
+                return {"ok": True, "data": data}
+
+            with patch.object(cli, "run_json", side_effect=incomplete) as submit:
+                call = gw.create_call(dict(payload, idempotency_key=state))
+                args = submit.call_args.args[0]
+                self.assertEqual(call["submit_id"], args[args.index("--submit-id") + 1])
+                self.assertIsNone(call["accepted"])
+
+    def test_unknown_promotion_replayed_and_recovered_without_new_write(self):
+        cli, gw, payload = self.promotion_fixture()
+        cli.fail_submit = "provider_failed"
+        original = gw.create_call(payload)
+        self.assertIsNone(original["accepted"])
+        self.assertEqual(original["state"], "acceptance_unknown")
+        # Reopen the existing ledger as after a gateway restart.
+        gw = JimengGateway(root=self.root, organization_id="org-1", cli=cli, first_validation_json=self.fv)
+        with patch.object(cli, "run_json", side_effect=ProviderError("invalid_request")) as status:
+            self.assertEqual(gw.create_call(payload)["call_id"], original["call_id"])
+            result = gw.get_call(original["call_id"], organization_id="org-1")
+            status.assert_called_once_with(
+                ["operation", "status", original["submit_id"], "--project-id", original["canvas_project_id"]],
+                timeout=45,
+            )
+        self.assertIsNone(result["accepted"])
+        self.assertEqual(result["reason_code"], "provider_failed")
+        result = gw.get_call(original["call_id"], organization_id="org-1")
+        self.assertEqual(result["state"], "succeeded")
+        self.assertEqual(sum(c[:2] == ["node", "promote"] for c in cli.calls), 1)
+
+    def test_only_matching_explicit_submission_rejection_closes_unknown(self):
+        cli, gw, payload = self.promotion_fixture()
+        cli.fail_submit = "provider_failed"
+        call = gw.create_call(payload)
+        error = {"code": 2, "message": "The request parameters are invalid."}
+        rejected = dict(state="failed", submissionOutcome="REJECTED", submissionError=error,
+                        operationRef=call["submit_id"])
+        for data in (dict(rejected, operationRef="different"), dict(rejected, submissionOutcome="UNKNOWN"),
+                     dict(rejected, state="running"), dict(rejected, resources=[{"resourceId": "conflict"}])):
+            with patch.object(cli, "run_json", return_value={"ok": True, "data": data}):
+                self.assertIsNone(gw.get_call(call["call_id"], organization_id="org-1")["accepted"])
+        with patch.object(cli, "run_json", return_value={"ok": True, "data": rejected}):
+            result = gw.get_call(call["call_id"], organization_id="org-1")
+        self.assertEqual(result["state"], "rejected")
+        self.assertIs(result["accepted"], False)
+        self.assertEqual(result["reason_code"], "invalid_request")
+        self.assertEqual(gw.activity_summary()["active_count"], 0)
 
     def test_timeout_keeps_acceptance_unknown_and_blocks_activity_upgrade(self):
         cli = FakeCLI(fail_submit="provider_timeout")

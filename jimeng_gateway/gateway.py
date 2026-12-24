@@ -13,7 +13,7 @@ import uuid
 from typing import Any
 
 from . import __version__
-from .cli import DreaminaCLI, ProviderError, validate_proxy_url
+from .cli import DreaminaCLI, ProviderError, classify_error, validate_proxy_url
 from .metadata import CHANNEL_ID, MODEL_SPECS, load_channel_metadata
 from .store import JimengStore, utcnow
 
@@ -395,6 +395,14 @@ class JimengGateway:
                 return call
 
             try:
+                # The CLI takes an integer ceiling. Never let an empty/zero limit
+                # turn into an uncapped confirmation.
+                if budget_str is not None:
+                    if not budget_str.isascii() or not budget_str.isdecimal():
+                        raise GatewayError("invalid_request", 422)
+                    budget_str = budget_str.lstrip("0")
+                    if not budget_str:
+                        raise GatewayError("quota_exhausted", 422)
                 if operation == "video.promote_sample":
                     res_val = str(params.get("resolution") or "1080p").lower()
                     if res_val not in spec.resolution_cli_map:
@@ -412,8 +420,6 @@ class JimengGateway:
                         "--submit-id",
                         submit_id,
                     ]
-                    if budget_str:
-                        args.extend(["--credit-ceiling", budget_str])
                 else:
                     mode = str(params.get("mode") or "text_to_video")
                     if mode not in spec.modes:
@@ -453,25 +459,39 @@ class JimengGateway:
                         "--submit-id",
                         submit_id,
                         "--run",
-                        "--yes",
                     ]
                     if prompt:
                         args.extend(["--prompt", prompt])
                     for rid in ref_ids:
                         args.extend(["--ref", f"res:{rid}"])
-                    if budget_str:
-                        args.extend(["--credit-ceiling", budget_str])
 
+                # Both create and promote require confirmation in non-interactive mode.
+                args.append("--yes")
+                if budget_str:
+                    args.extend(["--credit-ceiling", budget_str])
                 resp = self.cli.run_json(args, timeout=120)
                 data = resp.get("data") or {}
+                if not isinstance(data, dict):
+                    raise ProviderError("acceptance_unknown")
                 submission = data.get("submission") or {}
-                returned_submit = str(submission.get("submitId") or submit_id)
+                if not isinstance(submission, dict):
+                    raise ProviderError("acceptance_unknown")
+                returned_submit = data.get("submitId") or submission.get("submitId")
+                if operation == "video.promote_sample":
+                    # Promotion returns a top-level submitId. Never switch to a
+                    # different operation or count a quote alone as acceptance.
+                    if returned_submit != submit_id:
+                        raise ProviderError("acceptance_unknown")
+                    if str(data.get("state") or "").lower() in {"awaiting_confirmation", "unconfirmed"}:
+                        raise ProviderError("acceptance_unknown")
                 node_id = str((data.get("node") or {}).get("nodeId") or data.get("nodeId") or "") or None
                 sample_exp = str(data.get("sampleExpiresAt") or submission.get("sampleExpiresAt") or "") or None
-                quoted = submission.get("quotedCredits") or data.get("quotedCredits")
+                quoted = submission.get("quotedCredits")
+                if quoted is None:
+                    quoted = data.get("quotedCredits", data.get("totalMaxCredits"))
                 return self.store.update_call(
                     call["call_id"],
-                    submit_id=returned_submit,
+                    submit_id=str(returned_submit or submit_id),
                     node_id=node_id,
                     sample_expires_at=sample_exp,
                     budget_credits=str(quoted) if quoted is not None else budget_str,
@@ -487,7 +507,10 @@ class JimengGateway:
                     reason_code=exc.code,
                 )
             except ProviderError as exc:
-                if exc.code in {"quota_exhausted", "sample_expired", "provider_rejected", "authorization_required"}:
+                if exc.code in {
+                    "invalid_request", "quota_exhausted", "cost_unknown",
+                    "sample_expired", "provider_rejected", "authorization_required",
+                }:
                     return self.store.update_call(
                         call["call_id"],
                         accepted=0,
@@ -518,8 +541,25 @@ class JimengGateway:
                 # Query error never overwrites accepted/unknown status into rejected.
                 return call
             data = resp.get("data") or {}
+            if data.get("operationRef") and data["operationRef"] != call["submit_id"]:
+                return call
             op_state = str(data.get("state") or "").lower()
             resources = data.get("resources") or []
+            # A failed status query is not a failed submission. Only an explicit
+            # negative outcome for the original write can resolve it as rejected.
+            outcome = str(data.get("submissionOutcome") or "").lower()
+            if outcome == "rejected":
+                if (call["accepted"] is not None or resources or data.get("operationRef") != call["submit_id"]
+                        or op_state not in {"", "rejected", "failed"}):
+                    return call
+                error = data.get("submissionError")
+                reason = classify_error(error) if isinstance(error, dict) else "provider_rejected"
+                return self.store.update_call(
+                    call_id, accepted=0, state="rejected",
+                    reason_code="provider_rejected" if reason == "acceptance_unknown" else reason,
+                )
+            if call["accepted"] is None and not resources and outcome and outcome != "accepted":
+                return call
             first_res = resources[0] if resources and isinstance(resources[0], dict) else {}
             res_id = str(first_res.get("resourceId") or call.get("resource_id") or "") or None
             res_state = str(first_res.get("state") or "").lower()

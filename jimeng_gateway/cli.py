@@ -153,29 +153,49 @@ class DreaminaCLI:
             if os.fstat(out.fileno()).st_size + os.fstat(err.fileno()).st_size > MAX_OUTPUT_BYTES:
                 raise ProviderError("provider_output_exceeded")
             out.seek(0)
-            raw_out = out.read(MAX_OUTPUT_BYTES).decode("utf-8", errors="replace").strip()
-            payload: dict[str, Any] | None = None
-            if raw_out:
-                try:
-                    parsed = json.loads(raw_out)
-                    if isinstance(parsed, dict):
-                        payload = parsed
-                except json.JSONDecodeError:
-                    payload = None
-            if payload is not None and payload.get("ok") is True and proc.returncode == 0:
-                return payload
-            if payload is not None and isinstance(payload.get("error"), dict):
-                err_obj = payload["error"]
-                code_num = err_obj.get("code")
-                reason = str(err_obj.get("reason") or "")
-                msg = str(err_obj.get("message") or "").lower()
-                if code_num == 3 or "authentication is required" in msg:
-                    raise ProviderError("authorization_required", reason=reason or None, exit_code=proc.returncode)
-                if proc.returncode == 10 or "credit" in msg or "budget" in msg:
-                    raise ProviderError("quota_exhausted", reason=reason or None, exit_code=proc.returncode)
-                if "expired" in msg and "sample" in msg:
-                    raise ProviderError("sample_expired", reason=reason or None, exit_code=proc.returncode)
-                if code_num in (40011, 40012, 40014) or proc.returncode == 20:
-                    raise ProviderError("acceptance_unknown", reason=reason or f"code_{code_num}", exit_code=proc.returncode)
-                raise ProviderError("provider_rejected", reason=reason or f"code_{code_num}", exit_code=proc.returncode)
-            raise ProviderError("provider_failed", exit_code=proc.returncode)
+            payload = _json_object(out.read(MAX_OUTPUT_BYTES))
+            if payload.get("ok") is True:
+                if proc.returncode == 0:
+                    return payload
+                # Contradictory receipt: a write may already have happened.
+                raise ProviderError("acceptance_unknown", exit_code=proc.returncode)
+            error = payload.get("error")
+            if not isinstance(error, dict) or not error:
+                # CLI 1.6 writes failures to stderr. Never treat stderr as success.
+                err.seek(0)
+                diagnostic = _json_object(err.read(MAX_OUTPUT_BYTES))
+                if diagnostic.get("ok") is False:
+                    error = diagnostic.get("error")
+            if not isinstance(error, dict) or not error:
+                raise ProviderError("provider_failed", exit_code=proc.returncode)
+            raise ProviderError(classify_error(error, proc.returncode), exit_code=proc.returncode)
+
+
+def _json_object(raw: bytes) -> dict[str, Any]:
+    try:
+        value = json.loads(raw)
+    except (ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def classify_error(error: dict[str, Any], exit_code: int = 0) -> str:
+    """Only expose stable codes. CLI messages and diagnostics can contain private data."""
+    code = str(error.get("code", ""))
+    message = str(error.get("message") or "").lower()
+    if exit_code == 20 or exit_code < 0 or code in ("40011", "40012", "40014"):
+        return "acceptance_unknown"
+    if code == "3" or "authentication is required" in message:
+        return "authorization_required"
+    if ("expired" in message and "sample" in message) or "样片已过期" in message:
+        return "sample_expired"
+    if code == "2":
+        return "invalid_request"
+    if "not approved, submitted, or charged" in message or "credit confirmation is required" in message:
+        return "cost_unknown"
+    if exit_code == 10 or code == "10" or "insufficient credits" in message or "积分不足" in message:
+        return "quota_exhausted"
+    if "rejected the request" in message:
+        return "provider_rejected"
+    # An unrecognised service error does not prove that a write was rejected.
+    return "acceptance_unknown"
