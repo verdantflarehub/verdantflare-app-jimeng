@@ -210,7 +210,7 @@ class JimengGatewayTests(unittest.TestCase):
         self.assertTrue(promoted["accepted"])
         self.assertEqual(promoted["source_call_id"], sample["call_id"])
         self.assertEqual(promoted["node_id"], "node_promoted_01")
-        self.assertEqual(promoted["budget_credits"], "180")
+        self.assertIsNone(promoted["budget_credits"])
         self.assertEqual(cli.calls[-1].count("--yes"), 1)
         self.assertNotIn("--run", cli.calls[-1])
         self.assertNotIn("--credit-ceiling", cli.calls[-1])
@@ -234,7 +234,7 @@ class JimengGatewayTests(unittest.TestCase):
         gw.get_call(sample["call_id"], organization_id="org-1")
         payload = dict(
             base, domain_task_id="promote", idempotency_key="promote", model_id="kling_4_5_preview_promote",
-            operation="video.promote_sample", parameters={"source_call_id": sample["call_id"]}, budget_limit="200",
+            operation="video.promote_sample", parameters={"source_call_id": sample["call_id"]},
         )
         return cli, gw, payload
 
@@ -242,8 +242,9 @@ class JimengGatewayTests(unittest.TestCase):
         cli, gw, payload = self.promotion_fixture()
         before = len(cli.calls)
         for value in ["", "0", "00", "-1", "2.5"]:
-            blocked = gw.create_call(dict(payload, idempotency_key="budget-" + value, budget_limit=value))
-            self.assertIs(blocked["accepted"], False)
+            with self.assertRaises(GatewayError) as error:
+                gw.create_call(dict(payload, idempotency_key="budget-" + value, budget_limit=value))
+            self.assertEqual(error.exception.code, "unsupported_parameter")
         self.assertEqual(len(cli.calls), before)
         for reason in ("invalid_request", "sample_expired", "cost_unknown", "quota_exhausted",
                        "authorization_required", "provider_rejected"):
@@ -252,7 +253,8 @@ class JimengGatewayTests(unittest.TestCase):
             self.assertEqual(failed["state"], "rejected")
             self.assertIs(failed["accepted"], False)
             self.assertEqual(failed["reason_code"], reason)
-            self.assertEqual(cli.calls[-1][-3:], ["--yes", "--credit-ceiling", "200"])
+            self.assertEqual(cli.calls[-1][-1], "--yes")
+            self.assertNotIn("--credit-ceiling", cli.calls[-1])
         self.assertEqual(gw.activity_summary()["active_count"], 0)
 
     def test_incomplete_or_mismatched_promotion_receipt_retains_original_id(self):
@@ -349,6 +351,16 @@ class JimengGatewayTests(unittest.TestCase):
         caps = exec_client.get("/v1/capabilities", headers={"Authorization": "Bearer exec-secret-token-1234567890123456"})
         self.assertEqual(caps.status_code, 200)
         self.assertEqual(len(caps.json()["capabilities"]), 6)
+        before = list(gw.cli.calls)
+        headers = {"Authorization": "Bearer exec-secret-token-1234567890123456", "X-VF-Organization-Id": "org-1"}
+        for cap in caps.json()["capabilities"]:
+            spec = {key: cap[key] for key in ("model_id", "operation")}
+            result = exec_client.post("/v1/budget", json=spec, headers=headers)
+            self.assertEqual(result.json(), {"unit": "credits", "amount": None, "reason": "rate_unknown"})
+        self.assertEqual(exec_client.post("/v1/budget", json=spec).status_code, 401)
+        self.assertEqual(exec_client.post("/v1/budget", json=spec,
+                         headers=headers | {"X-VF-Organization-Id": "other"}).status_code, 403)
+        self.assertEqual(gw.cli.calls, before)
 
         act = mgmt_client.get("/v1/activity", headers={"Authorization": "Bearer mgmt-secret-token-1234567890123456"})
         self.assertEqual(act.status_code, 200)

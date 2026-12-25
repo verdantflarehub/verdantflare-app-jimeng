@@ -293,7 +293,23 @@ class JimengGateway:
                     uploaded.append(rid)
         return uploaded
 
+    def budget(self, org_id, spec):
+        if org_id != self.organization_id:
+            raise GatewayError("forbidden", 403)
+        if not isinstance(spec, dict) or set(spec) != {"model_id", "operation"}:
+            raise GatewayError("invalid_request", 422)
+        if self._capability_entry(spec["model_id"], spec["operation"]) is None:
+            raise GatewayError("capability_not_supported", 422)
+        # The CLI only reports a quote after submission. Balance and maxima are not prices.
+        return {"unit": "credits", "amount": None, "reason": "rate_unknown"}
+
     def create_call(self, payload: dict[str, Any]) -> dict[str, Any]:
+        removed = {"budget_limit", "budget_unit", "price_ceiling", "credit_ceiling", "points", "platform_points"}
+        params = payload.get("parameters", {})
+        if not isinstance(params, dict):
+            raise GatewayError("invalid_request", 422)
+        if removed.intersection(payload) or removed.intersection(params):
+            raise GatewayError("unsupported_parameter", 422)
         if not self.accepting:
             raise GatewayError("channel_unavailable", 503)
         org_id = str(payload.get("organization_id") or "")
@@ -341,27 +357,18 @@ class JimengGateway:
             source_node_id = str(source["node_id"])
             source_canvas_id = str(source["canvas_project_id"] or "")
 
-        digest = hashlib.sha256(
-            json.dumps(
-                {
-                    "organization_id": org_id,
-                    "project_id": project_id,
-                    "model_id": model_id,
-                    "operation": operation,
-                    "parameters": params,
-                    "budget_limit": payload.get("budget_limit"),
-                },
-                sort_keys=True,
-                separators=(",", ":"),
-                ensure_ascii=False,
-            ).encode("utf-8")
-        ).hexdigest()
+        def fingerprint(data):
+            raw = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+        inputs = dict(organization_id=org_id, project_id=project_id, model_id=model_id,
+                      operation=operation, parameters=params)
+        digest = fingerprint(inputs)
+        legacy_digest = fingerprint(dict(inputs, budget_limit=None))
 
         now = utcnow()
         call_id = f"jm_{uuid.uuid4().hex[:16]}"
         submit_id = str(uuid.uuid4())
-        budget_limit = payload.get("budget_limit")
-        budget_str = str(budget_limit) if budget_limit is not None else None
 
         with self._lock:
             canvas_id = source_canvas_id or self._ensure_canvas_locked(acct["account_id"])
@@ -383,7 +390,8 @@ class JimengGateway:
                         "submit_id": submit_id,
                         "canvas_project_id": canvas_id,
                         "source_call_id": source_call_id,
-                        "budget_credits": budget_str,
+                        "budget_credits": None,
+                        "legacy_digest": legacy_digest,
                         "validation_run": int(validation_run),
                         "created_at": now,
                         "updated_at": now,
@@ -395,14 +403,6 @@ class JimengGateway:
                 return call
 
             try:
-                # The CLI takes an integer ceiling. Never let an empty/zero limit
-                # turn into an uncapped confirmation.
-                if budget_str is not None:
-                    if not budget_str.isascii() or not budget_str.isdecimal():
-                        raise GatewayError("invalid_request", 422)
-                    budget_str = budget_str.lstrip("0")
-                    if not budget_str:
-                        raise GatewayError("quota_exhausted", 422)
                 if operation == "video.promote_sample":
                     res_val = str(params.get("resolution") or "1080p").lower()
                     if res_val not in spec.resolution_cli_map:
@@ -467,8 +467,6 @@ class JimengGateway:
 
                 # Both create and promote require confirmation in non-interactive mode.
                 args.append("--yes")
-                if budget_str:
-                    args.extend(["--credit-ceiling", budget_str])
                 resp = self.cli.run_json(args, timeout=120)
                 data = resp.get("data") or {}
                 if not isinstance(data, dict):
@@ -488,13 +486,13 @@ class JimengGateway:
                 sample_exp = str(data.get("sampleExpiresAt") or submission.get("sampleExpiresAt") or "") or None
                 quoted = submission.get("quotedCredits")
                 if quoted is None:
-                    quoted = data.get("quotedCredits", data.get("totalMaxCredits"))
+                    quoted = data.get("quotedCredits")
                 return self.store.update_call(
                     call["call_id"],
                     submit_id=str(returned_submit or submit_id),
                     node_id=node_id,
                     sample_expires_at=sample_exp,
-                    budget_credits=str(quoted) if quoted is not None else budget_str,
+                    budget_credits=str(quoted) if quoted is not None else None,
                     accepted=1,
                     state="accepted",
                     reason_code=None,

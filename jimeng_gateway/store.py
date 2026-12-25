@@ -243,7 +243,7 @@ class JimengStore:
             ).fetchone()
             if existing is not None:
                 db.execute("COMMIT")
-                if existing["request_digest"] != record["request_digest"]:
+                if existing["request_digest"] not in (record["request_digest"], record.get("legacy_digest")):
                     raise ValueError("idempotency_conflict")
                 return self._row_to_call(existing), False
             db.execute(

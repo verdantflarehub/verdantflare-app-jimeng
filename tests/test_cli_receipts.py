@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 import sys
+import subprocess
+from unittest.mock import patch
 import tempfile
 import unittest
 
@@ -24,7 +26,14 @@ class ReceiptTests(unittest.TestCase):
             f"sys.exit({exit_code})\n"
         )
         self.cli.executable.chmod(0o700)
-        return self.cli.run_json(["node", "promote", "video-sample"])
+        args = ["node", "promote", "video-sample"]
+        if sys.platform == "win32":
+            # Windows CreateProcess cannot invoke a shebang script directly.
+            launch = subprocess.Popen
+            with patch("jimeng_gateway.cli.subprocess.Popen",
+                       side_effect=lambda cmd, **kwargs: launch([sys.executable, *cmd], **kwargs)):
+                return self.cli.run_json(args)
+        return self.cli.run_json(args)
 
     def test_official_failure_envelope_on_either_stream(self):
         for code, exit_code, message, expected in [

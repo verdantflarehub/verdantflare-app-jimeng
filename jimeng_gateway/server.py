@@ -47,6 +47,17 @@ def create_execution_app(gateway: JimengGateway, execution_token: str) -> Starle
             return denied
         return JSONResponse(gateway.capabilities_document())
 
+    async def budget(request: Request) -> JSONResponse:
+        denied = check_auth(request)
+        if denied:
+            return denied
+        try:
+            return JSONResponse(gateway.budget(request.headers.get("x-vf-organization-id"), await request.json()))
+        except GatewayError as exc:
+            return _err(exc.code, exc.status)
+        except ValueError:
+            return _err("invalid_request", 422)
+
     async def create_call(request: Request) -> JSONResponse:
         denied = check_auth(request)
         if denied:
@@ -101,7 +112,8 @@ def create_execution_app(gateway: JimengGateway, execution_token: str) -> Starle
         routes=[
             Route("/health", health, methods=["GET"]),
             Route("/v1/capabilities", capabilities, methods=["GET"]),
-            Route("/v1/calls", create_call, methods=["POST"]),
+            Route("/v1/budget", budget, methods=["POST"]),
+        Route("/v1/calls", create_call, methods=["POST"]),
             Route("/v1/calls/{call_id}", get_call, methods=["GET"]),
             Route("/v1/calls/by-idempotency/{key}", get_by_idem, methods=["GET"]),
             Route("/v1/calls/{call_id}/result", get_result, methods=["GET"]),
