@@ -19,7 +19,8 @@ from .store import JimengStore, utcnow
 
 
 class GatewayError(RuntimeError):
-    def __init__(self, code: str, status: int = 400):
+    def __init__(self, code: str, status: int = 400, *, field: str | None = None):
+        self.field = field
         self.code = code
         self.status = status
         super().__init__(code)
@@ -304,12 +305,14 @@ class JimengGateway:
         return {"unit": "credits", "amount": None, "reason": "rate_unknown"}
 
     def create_call(self, payload: dict[str, Any]) -> dict[str, Any]:
-        removed = {"budget_limit", "budget_unit", "price_ceiling", "credit_ceiling", "points", "platform_points"}
+        removed = ("budget_limit", "budget_unit", "price_ceiling", "credit_ceiling",
+                   "budget_per_call", "total_budget", "points", "platform_points")
         params = payload.get("parameters", {})
         if not isinstance(params, dict):
             raise GatewayError("invalid_request", 422)
-        if removed.intersection(payload) or removed.intersection(params):
-            raise GatewayError("unsupported_parameter", 422)
+        for field in removed:
+            if field in payload or field in params:
+                raise GatewayError("unsupported_parameter", 422, field=field)
         if not self.accepting:
             raise GatewayError("channel_unavailable", 503)
         org_id = str(payload.get("organization_id") or "")

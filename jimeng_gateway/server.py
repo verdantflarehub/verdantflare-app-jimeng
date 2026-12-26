@@ -25,6 +25,15 @@ def _err(code: str, status: int) -> JSONResponse:
     return JSONResponse({"schema_version": 1, "code": code.upper()}, status_code=status)
 
 
+def _submission_error(exc: GatewayError) -> JSONResponse:
+    if exc.code == "unsupported_parameter" and exc.field:
+        return JSONResponse({
+            "schema_version": 1, "code": exc.code.upper(), "error": exc.code,
+            "field": exc.field, "accepted": False, "message": "Update the client before submitting.",
+        }, status_code=exc.status)
+    return _err(exc.code, exc.status)
+
+
 def create_execution_app(gateway: JimengGateway, execution_token: str) -> Starlette:
     def check_auth(request: Request) -> JSONResponse | None:
         if not _bearer_ok(request, execution_token):
@@ -69,7 +78,7 @@ def create_execution_app(gateway: JimengGateway, execution_token: str) -> Starle
             call = gateway.create_call(body)
             return JSONResponse({"schema_version": 1, **call})
         except GatewayError as exc:
-            return _err(exc.code, exc.status)
+            return _submission_error(exc)
 
     async def get_call(request: Request) -> JSONResponse:
         denied = check_auth(request)
@@ -239,7 +248,7 @@ def create_management_app(
             call = gateway.create_call(payload)
             return JSONResponse({"schema_version": 1, **call})
         except GatewayError as exc:
-            return _err(exc.code, exc.status)
+            return _submission_error(exc)
 
     async def studio_get_call(request: Request) -> JSONResponse:
         denied = check_mgmt(request)

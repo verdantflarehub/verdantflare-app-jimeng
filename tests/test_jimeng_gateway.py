@@ -238,6 +238,25 @@ class JimengGatewayTests(unittest.TestCase):
         )
         return cli, gw, payload
 
+    def test_retired_fields_explain_upgrade_before_cli(self):
+        cli, gw, payload = self.promotion_fixture()
+        before = len(cli.calls)
+        token = "test-" + "x" * 32
+        with TestClient(create_execution_app(gw, token)) as client:
+            for field in ("budget_limit", "budget_unit", "price_ceiling", "credit_ceiling",
+                          "budget_per_call", "total_budget", "points", "platform_points"):
+                for extra in ({field: 0}, {"parameters": {field: None}}):
+                    response = client.post("/v1/calls", json={**payload, **extra},
+                                           headers={"Authorization": "Bearer " + token})
+                    self.assertEqual(response.status_code, 422)
+                    data = response.json()
+                    self.assertEqual(data["code"], "UNSUPPORTED_PARAMETER")
+                    self.assertEqual(data["error"], "unsupported_parameter")
+                    self.assertEqual(data["field"], field)
+                    self.assertFalse(data["accepted"])
+                    self.assertIn("Update", data["message"])
+        self.assertEqual(len(cli.calls), before)
+
     def test_promotion_limits_and_rejections(self):
         cli, gw, payload = self.promotion_fixture()
         before = len(cli.calls)
