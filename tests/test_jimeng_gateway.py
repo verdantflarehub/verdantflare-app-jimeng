@@ -122,6 +122,9 @@ class JimengGatewayTests(unittest.TestCase):
         meta = load_channel_metadata(None)
         self.assertEqual(meta["channel_id"], "jimeng")
         self.assertEqual(len(meta["capabilities"]), 6)
+        names = {cap["model_id"]: cap["display_name"] for cap in meta["capabilities"]}
+        self.assertEqual(names["kling_4_5_preview"], "Kling 4.5 Preview")
+        self.assertEqual(names["kling_4_5_preview_draft"], "Kling 4.5 Preview Draft")
         self.assertIsNone(validate_proxy_url(""))
         self.assertEqual(validate_proxy_url("http://proxy.local:1081"), "http://proxy.local:1081")
         with self.assertRaises(ValueError):

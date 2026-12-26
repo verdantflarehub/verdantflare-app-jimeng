@@ -101,7 +101,7 @@ MODEL_SPECS: dict[str, ModelSpec] = {
     ),
     "kling_4_5_preview_draft": ModelSpec(
         model_id="kling_4_5_preview_draft",
-        display_name="Kling 4.5 Preview",
+        display_name="Kling 4.5 Preview Draft",
         upstream_model="dreamina_kling_45_preview_draft",
         operation="video.generate",
         modes=("text_to_video", "image_to_video", "first_last_frame_to_video"),
