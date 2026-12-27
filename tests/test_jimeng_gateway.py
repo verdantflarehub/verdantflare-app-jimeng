@@ -377,9 +377,21 @@ class JimengGatewayTests(unittest.TestCase):
         before = list(gw.cli.calls)
         headers = {"Authorization": "Bearer exec-secret-token-1234567890123456", "X-VF-Organization-Id": "org-1"}
         for cap in caps.json()["capabilities"]:
-            spec = {key: cap[key] for key in ("model_id", "operation")}
+            listing = dict(action="list", operation=cap["operation"])
+            data = exec_client.post("/v1/budget", json=listing, headers=headers).json()
+            self.assertEqual(data["source"], "jimeng")
+            row = next(r for r in data["models"] if r["model_id"] == cap["model_id"])
+            dims = {k: v[0] for k, v in row.items() if isinstance(v, list)}
+            spec = dict(listing, action="quote", model_id=cap["model_id"], count=2, spec=dims)
             result = exec_client.post("/v1/budget", json=spec, headers=headers)
-            self.assertEqual(result.json(), {"unit": "credits", "amount": None, "reason": "rate_unknown"})
+            self.assertEqual(result.json(), dict(source="jimeng", model_id=cap["model_id"],
+                operation=cap["operation"], count=2, status="unknown", unit="credits", amount=None, reason="rate_unknown"))
+            for change in (dict(count=True), dict(spec=dict(dims, source_call_id="private")),
+                           dict(spec=dict(dims, resolution="invalid")), dict(prompt="private")):
+                self.assertEqual(exec_client.post("/v1/budget", json=spec | change, headers=headers).status_code, 422)
+        gw.metadata["capabilities"][0]["execution_state"] = "disabled"
+        rows = gw.budget("org-1", dict(action="list", operation="video.generate"))["models"]
+        self.assertNotIn(gw.metadata["capabilities"][0]["model_id"], [r["model_id"] for r in rows])
         self.assertEqual(exec_client.post("/v1/budget", json=spec).status_code, 401)
         self.assertEqual(exec_client.post("/v1/budget", json=spec,
                          headers=headers | {"X-VF-Organization-Id": "other"}).status_code, 403)

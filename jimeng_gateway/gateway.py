@@ -294,15 +294,53 @@ class JimengGateway:
                     uploaded.append(rid)
         return uploaded
 
-    def budget(self, org_id, spec):
-        if org_id != self.organization_id:
+    def budget(self, org_id, request):
+        if not org_id or org_id != self.organization_id:
             raise GatewayError("forbidden", 403)
-        if not isinstance(spec, dict) or set(spec) != {"model_id", "operation"}:
-            raise GatewayError("invalid_request", 422)
-        if self._capability_entry(spec["model_id"], spec["operation"]) is None:
+        if not isinstance(request, dict) or request.get("action") not in ("list", "quote"):
+            raise GatewayError("invalid_argument", 422, field="action")
+        listing = request["action"] == "list"
+        fields = ["action", "operation"]
+        if not listing:
+            fields.extend(["model_id", "count", "spec"])
+        if set(request).difference(fields):
+            raise GatewayError("unsupported_parameter", 422, field="request")
+        for key in fields:
+            if key not in request:
+                raise GatewayError("invalid_argument", 422, field=key)
+        operation = request["operation"]
+        if operation not in ("video.generate", "video.promote_sample"):
             raise GatewayError("capability_not_supported", 422)
+        rows = []
+        for model, definition in MODEL_SPECS.items():
+            cap = self._capability_entry(model, operation)
+            if not cap or cap["execution_state"] != "enabled" or definition.operation != operation:
+                continue
+            row = dict(model_id=model, operation=operation, unit="credits",
+                       resolution=list(definition.resolutions), mode=list(definition.modes))
+            if operation == "video.generate":
+                row.update(duration_seconds=list(range(definition.min_duration, definition.max_duration + 1)),
+                           aspect_ratio=list(definition.ratios))
+            rows.append(row)
+        if listing:
+            return dict(source=CHANNEL_ID, models=rows)
+        model, count, spec = request["model_id"], request["count"], request["spec"]
+        row = next((r for r in rows if r["model_id"] == model), None)
+        if not row:
+            raise GatewayError("capability_not_supported", 422)
+        if type(count) is not int or count < 1:
+            raise GatewayError("invalid_argument", 422, field="count")
+        if not isinstance(spec, dict):
+            raise GatewayError("invalid_argument", 422, field="spec")
+        dimensions = {k: v for k, v in row.items() if isinstance(v, list)}
+        if set(spec).difference(dimensions):
+            raise GatewayError("unsupported_parameter", 422, field="spec")
+        for key, choices in dimensions.items():
+            if type(spec.get(key)) is not type(choices[0]) or spec[key] not in choices:
+                raise GatewayError("invalid_argument", 422, field="spec." + key)
         # The CLI only reports a quote after submission. Balance and maxima are not prices.
-        return {"unit": "credits", "amount": None, "reason": "rate_unknown"}
+        return dict(source=CHANNEL_ID, model_id=model, operation=operation, count=count,
+                    unit="credits", status="unknown", amount=None, reason="rate_unknown")
 
     def create_call(self, payload: dict[str, Any]) -> dict[str, Any]:
         removed = ("budget_limit", "budget_unit", "price_ceiling", "credit_ceiling",

@@ -59,13 +59,16 @@ def create_execution_app(gateway: JimengGateway, execution_token: str) -> Starle
     async def budget(request: Request) -> JSONResponse:
         denied = check_auth(request)
         if denied:
-            return denied
+            return JSONResponse({"error": {"code": "forbidden"}}, status_code=denied.status_code)
         try:
             return JSONResponse(gateway.budget(request.headers.get("x-vf-organization-id"), await request.json()))
         except GatewayError as exc:
-            return _err(exc.code, exc.status)
+            detail = {"code": exc.code}
+            if exc.field:
+                detail["field"] = exc.field
+            return JSONResponse({"error": detail}, status_code=exc.status)
         except ValueError:
-            return _err("invalid_request", 422)
+            return JSONResponse({"error": {"code": "invalid_argument", "field": "request"}}, status_code=422)
 
     async def create_call(request: Request) -> JSONResponse:
         denied = check_auth(request)
