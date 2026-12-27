@@ -306,7 +306,8 @@ class JimengGateway:
 
     def create_call(self, payload: dict[str, Any]) -> dict[str, Any]:
         removed = ("budget_limit", "budget_unit", "price_ceiling", "credit_ceiling",
-                   "budget_per_call", "total_budget", "points", "platform_points")
+                   "budget_per_call", "total_budget", "points", "platform_points",
+                   "budget", "quote_id", "approval", "approved", "approval_id", "budget_approved")
         params = payload.get("parameters", {})
         if not isinstance(params, dict):
             raise GatewayError("invalid_request", 422)

@@ -247,7 +247,8 @@ class JimengGatewayTests(unittest.TestCase):
         token = "test-" + "x" * 32
         with TestClient(create_execution_app(gw, token)) as client:
             for field in ("budget_limit", "budget_unit", "price_ceiling", "credit_ceiling",
-                          "budget_per_call", "total_budget", "points", "platform_points"):
+                          "budget_per_call", "total_budget", "points", "platform_points",
+                          "budget", "quote_id", "approval", "approved", "approval_id", "budget_approved"):
                 for extra in ({field: 0}, {"parameters": {field: None}}):
                     response = client.post("/v1/calls", json={**payload, **extra},
                                            headers={"Authorization": "Bearer " + token})
