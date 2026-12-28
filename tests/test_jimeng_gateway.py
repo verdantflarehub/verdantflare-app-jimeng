@@ -357,6 +357,33 @@ class JimengGatewayTests(unittest.TestCase):
         self.assertEqual(call["state"], "acceptance_unknown")
         self.assertEqual(gw.activity_summary()["active_count"], 1)
 
+    def test_budget_rejects_ambiguous_requests(self):
+        gw = JimengGateway(root=self.root, organization_id="org-1", cli=FakeCLI(), first_validation_json=self.fv)
+        token = "exec-secret-token-1234567890123456"
+        headers = [("Authorization", "Bearer " + token), ("X-VF-Organization-Id", "org-1")]
+        listing = {"action": "list", "operation": "video.generate"}
+        row = gw.budget("org-1", listing)["models"][0]
+        dims = {k: v[0] for k, v in row.items() if isinstance(v, list)}
+        spec = dict(listing, action="quote", model_id=row["model_id"], count=1, spec=dims)
+        before = list(gw.cli.calls)
+        with TestClient(create_execution_app(gw, token)) as client:
+            for body in (listing, spec):
+                for header, status in [(("Authorization", "Bearer other"), 401),
+                                       (("X-VF-Organization-Id", "other"), 403)]:
+                    with self.subTest(action=body["action"], header=header[0]):
+                        r = client.post("/v1/budget", headers=headers + [header], json=body)
+                        self.assertEqual(r.status_code, status)
+                        self.assertNotIn("models", r.json())
+            for raw in ('{"action":"quote",' + json.dumps(listing)[1:],
+                        '{"count":3,' + json.dumps(spec)[1:],
+                        json.dumps(spec).replace('"spec": {', '"spec": {' + json.dumps(next(iter(dims))) + ':null,')):
+                with self.subTest(raw=raw):
+                    r = client.post("/v1/budget", headers=headers, content=raw)
+                    self.assertEqual(r.status_code, 422)
+                    self.assertEqual(r.json()["error"]["field"], "request")
+            self.assertEqual(client.post("/v1/budget?action=quote", headers=headers, json=listing).status_code, 422)
+        self.assertEqual(gw.cli.calls, before)
+
     def test_http_listeners_and_dashboard_bundle(self):
         src = self.root / "dash-src"
         out = self.root / "dash-out"

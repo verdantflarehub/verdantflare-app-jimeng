@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 from typing import Any
 
 from starlette.applications import Starlette
@@ -23,6 +24,13 @@ def _bearer_ok(request: Request, expected: str) -> bool:
 
 def _err(code: str, status: int) -> JSONResponse:
     return JSONResponse({"schema_version": 1, "code": code.upper()}, status_code=status)
+
+
+def _budget_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate budget field")
+    return fields
 
 
 def _submission_error(exc: GatewayError) -> JSONResponse:
@@ -57,17 +65,25 @@ def create_execution_app(gateway: JimengGateway, execution_token: str) -> Starle
         return JSONResponse(gateway.capabilities_document())
 
     async def budget(request: Request) -> JSONResponse:
+        if len(request.headers.getlist("authorization")) != 1:
+            return JSONResponse({"error": {"code": "forbidden"}}, status_code=401)
         denied = check_auth(request)
         if denied:
             return JSONResponse({"error": {"code": "forbidden"}}, status_code=denied.status_code)
+        organizations = request.headers.getlist("x-vf-organization-id")
+        if len(organizations) != 1 or organizations[0] != gateway.organization_id:
+            return JSONResponse({"error": {"code": "forbidden"}}, status_code=403)
         try:
-            return JSONResponse(gateway.budget(request.headers.get("x-vf-organization-id"), await request.json()))
+            if request.url.query:
+                raise ValueError("unexpected budget query")
+            body = json.loads(await request.body(), object_pairs_hook=_budget_object)
+            return JSONResponse(gateway.budget(organizations[0], body))
         except GatewayError as exc:
             detail = {"code": exc.code}
             if exc.field:
                 detail["field"] = exc.field
             return JSONResponse({"error": detail}, status_code=exc.status)
-        except ValueError:
+        except (ValueError, RecursionError):
             return JSONResponse({"error": {"code": "invalid_argument", "field": "request"}}, status_code=422)
 
     async def create_call(request: Request) -> JSONResponse:
